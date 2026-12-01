@@ -1,0 +1,10 @@
+# data and run outputs stay on Fulton
+results/
+logs/
+*.parquet
+*.csv
+*.png
+.env
+__pycache__/
+.ipynb_checkpoints/
+.DS_Store
