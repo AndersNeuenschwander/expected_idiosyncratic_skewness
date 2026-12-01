@@ -32,10 +32,11 @@ def main() -> None:
     parser.add_argument("--signal", default="score", choices=["score", "score_is", "score_iv1m", "score_ex_ivol"])
     parser.add_argument("--smooth", type=int, default=1, help="average the score over the last k months")
     parser.add_argument("--kappa", type=float, default=0.0, help="turnover penalty, alpha units")
+    parser.add_argument("--resid", choices=L.RESIDS, default="barra", help="which signal (tag T{T} or T{T}_ff3)")
     parser.add_argument("--out", default="results")
     args = parser.parse_args()
     out, T, book = Path(args.out), args.T, args.book
-    tag = f"T{T}_{book}"
+    tag = f"{L.tag(T, args.resid)}_{book}"
     if args.signal != "score":
         tag += f"_{args.signal}"
     if args.smooth > 1:
@@ -44,7 +45,7 @@ def main() -> None:
         tag += f"_k{args.kappa:g}"
     pl.Config.set_tbl_cols(20).set_tbl_width_chars(200)
 
-    sig = L.smooth_score(L.add_alt_scores(pl.read_parquet(out / f"signal_T{T}.parquet")), args.signal, args.smooth)
+    sig = L.smooth_score(L.add_alt_scores(pl.read_parquet(out / f"signal_{L.tag(T, args.resid)}.parquet")), args.signal, args.smooth)
     panel = pl.read_parquet(out / "panel.parquet")
     data = L.backtest_input(sig, panel, signal=args.signal)
     print(f"{tag}: {data['date'].n_unique()} monthly rebalances, ~{data.height // data['date'].n_unique():,} names each",

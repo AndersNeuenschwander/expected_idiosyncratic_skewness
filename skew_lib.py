@@ -36,6 +36,19 @@ WINSOR = 0.01      # cross-sectional winsorization of regressors and E[is]
 ASSET_COLS = ["date", "barrid", "return", "specific_return", "specific_risk", "market_cap",
               "predicted_beta", "in_universe"]
 REGRESSORS = ["is", "iv", "mom", "small", "medium"]  # + one-hot industry dummies (no intercept)
+RESIDS = ["barra", "ff3"]  # where the idiosyncratic residual comes from (see add_moments)
+
+# FF3 residual moments: z = [y, 1, mkt_rf, smb, hml] with y = daily excess return. Every monomial of degree 3
+# in z (35 of them; the constant 1 makes these include all lower-degree sums) is summed per stock-month.
+# Rolling those sums over T months gives X'X, X'y, sum e^2 and sum e^3 of the window's OLS fit exactly.
+_Z = ["y", "c", "m", "s", "h"]
+_MONO = [(i, j, k) for i in range(5) for j in range(i, 5) for k in range(j, 5)]
+_MONO_COLS = [f"z_{_Z[i]}{_Z[j]}{_Z[k]}" for i, j, k in _MONO]
+
+
+def tag(T: int, resid: str = "barra") -> str:
+    """File tag: T60 for the Barra-residual signal (original names), T60_ff3 for the FF3-residual one."""
+    return f"T{T}" if resid == "barra" else f"T{T}_{resid}"
 
 
 # ---------------------------------------------------------------- data
@@ -122,10 +135,69 @@ def _winsor(c: str, by: str = "month") -> pl.Expr:
     return x.clip(x.quantile(WINSOR).over(by), x.quantile(1 - WINSOR).over(by))
 
 
-def add_moments(p: pl.DataFrame, T: int) -> pl.DataFrame:
+def ff3_sums(first_year: int, last_year: int) -> pl.DataFrame:
+    """barrid, month, z_* : monthly sums of every degree-3 monomial of z = [y, 1, mkt_rf, smb, hml], with
+    y = daily total return - rf (decimal). z_ccc is the day count. Days without FF factors are dropped."""
+    import sf_quant.data as sfd
+
+    parts = []
+    for year in range(first_year, last_year + 1):
+        start, end = dt.date(year, 1, 1), dt.date(year, 12, 31)
+        d = sfd.load_assets(start=start, end=end, columns=["date", "barrid", "return"])
+        ff = sfd.load_fama_french(start, end)
+        if d.is_empty() or ff.is_empty():
+            continue
+        d = (d.drop_nulls("return").join(ff.select("date", "mkt_rf", "smb", "hml", "rf"), on="date", how="inner")
+             .select("barrid", pl.col("date").dt.truncate("1mo").alias("month"),
+                     (pl.col("return") / 100 - pl.col("rf")).alias("y"), pl.lit(1.0).alias("c"),
+                     pl.col("mkt_rf").alias("m"), pl.col("smb").alias("s"), pl.col("hml").alias("h")))
+        z = [pl.col(c) for c in _Z]
+        m = d.group_by("barrid", "month").agg(
+            [(z[i] * z[j] * z[k]).sum().alias(col) for (i, j, k), col in zip(_MONO, _MONO_COLS)])
+        parts.append(m)
+        print(f"  ff3 sums {year}: {d.height:,} daily rows -> {m.height:,} stock-months", flush=True)
+    return pl.concat(parts).sort("barrid", "month")
+
+
+def ff3_resid_moments(S: np.ndarray, min_n: float) -> tuple[np.ndarray, np.ndarray]:
+    """S: (R, 35) window sums in _MONO_COLS order. Returns (iv, is) of the residuals e = y - x'b of the OLS fit
+    of y on [1, mkt_rf, smb, hml] inside each window (NaN where N < min_n or the fit is degenerate).
+    With an intercept the residuals average 0, so m2 = sum e^2 / N and m3 = sum e^3 / N; e = c'z, c = [1, -b]."""
+    R = S.shape[0]
+    iv, sk = np.full(R, np.nan), np.full(R, np.nan)
+    n = S[:, _MONO.index((1, 1, 1))]
+    rows = np.flatnonzero(np.nan_to_num(n) >= max(min_n, 10))
+    from itertools import permutations
+
+    for lo in range(0, len(rows), 100_000):
+        r = rows[lo:lo + 100_000]
+        T3 = np.empty((len(r), 5, 5, 5))
+        for col, (i, j, k) in enumerate(_MONO):
+            for a, b, c in set(permutations((i, j, k))):
+                T3[:, a, b, c] = S[r, col]
+        S2 = T3[:, :, :, 1]                       # sums of z_i z_j
+        xtx, xty = S2[:, 1:, 1:], S2[:, 1:, 0]
+        ok = np.linalg.cond(xtx) < 1e12
+        b = np.zeros((len(r), 4))
+        b[ok] = np.linalg.solve(xtx[ok], xty[ok][..., None])[..., 0]
+        cvec = np.column_stack([np.ones(len(r)), -b])
+        N = S2[:, 1, 1]
+        m2 = np.einsum("ri,rij,rj->r", cvec, S2, cvec) / N
+        m3 = np.einsum("ri,rj,rk,rijk->r", cvec, cvec, cvec, T3) / N
+        good = ok & (m2 > 0)
+        iv[r[good]] = np.sqrt(m2[good])
+        sk[r[good]] = m3[good] / m2[good] ** 1.5
+    return iv, sk
+
+
+def add_moments(p: pl.DataFrame, T: int, resid: str = "barra", ff3: pl.DataFrame | None = None) -> pl.DataFrame:
     """Adds is, iv (T-month window), iv_1m, mom (t-12..t-2), small/medium (in-universe cap terciles).
 
-    Central moments from rolling sums: mu = S1/N, m2 = S2/N - mu^2, m3 = S3/N - 3 mu S2/N + 2 mu^3.
+    resid="barra": moments of daily Barra specific returns. Central moments from rolling sums:
+    mu = S1/N, m2 = S2/N - mu^2, m3 = S3/N - 3 mu S2/N + 2 mu^3.
+    resid="ff3": the paper's definition. Residuals of each stock's OLS of daily excess return on the FF3
+    factors inside the window (one regression per stock and window, solved from ff3_sums; see ff3_resid_moments).
+    iv_1m uses the same residual definition (a one-month regression for ff3).
     Windows are by calendar month (rolling_sum_by), so a missing month shortens N instead of
     stretching the window. The paper's 1/2 degree-of-freedom adjustments are negligible at N ~ 1000.
     """
@@ -150,6 +222,20 @@ def add_moments(p: pl.DataFrame, T: int) -> pl.DataFrame:
         roll("log_ret", "11mo").alias("_lr11"),   # months t-10..t
         roll("has_ret", "11mo").alias("_n11"),
     )
+    if resid == "ff3":
+        if ff3 is None:
+            raise ValueError("resid='ff3' needs the ff3_sums frame")
+        f = (p.select("barrid", "month").join(ff3, on=["barrid", "month"], how="left").sort("barrid", "month")
+             .with_columns([roll(c, win).alias(f"R{c}") for c in _MONO_COLS]))
+        iv_w, is_w = ff3_resid_moments(f.select([f"R{c}" for c in _MONO_COLS]).to_numpy(), MIN_FRAC * 21 * T)
+        iv_1, _ = ff3_resid_moments(f.select(_MONO_COLS).to_numpy(), 15)
+        f = f.select("barrid", "month", pl.Series("_is", is_w).fill_nan(None), pl.Series("_iv", iv_w).fill_nan(None),
+                     pl.Series("_iv1", iv_1).fill_nan(None))  # NaN -> null, like the Barra path
+        p = (p.join(f, on=["barrid", "month"], how="left")
+             .with_columns(pl.col("_is").alias("is"), pl.col("_iv").alias("iv"), pl.col("_iv1").alias("iv_1m"))
+             .drop("_is", "_iv", "_iv1"))
+    elif resid != "barra":
+        raise ValueError(f"resid must be one of {RESIDS}")
     # value computed at month m covers m-10..m; moved to m+2 it covers (m+2)-12..(m+2)-2
     mom = p.select("barrid", pl.col("month").dt.offset_by("2mo"),
                    pl.when(pl.col("_n11") >= 8).then(pl.col("_lr11").exp() - 1).alias("mom"))

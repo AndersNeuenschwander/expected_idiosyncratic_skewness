@@ -21,15 +21,17 @@ import skew_lib as L
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--T", type=int, default=60)
+    parser.add_argument("--resid", choices=L.RESIDS, default="barra", help="which signal (tag T{T} or T{T}_ff3)")
     parser.add_argument("--out", default="results")
     args = parser.parse_args()
     out, T = Path(args.out), args.T
+    tg = L.tag(T, args.resid)
     pl.Config.set_tbl_cols(20).set_tbl_width_chars(200)
 
-    sig = pl.read_parquet(out / f"signal_T{T}.parquet")
-    coefs = pl.read_parquet(out / f"coefs_T{T}.parquet")
+    sig = pl.read_parquet(out / f"signal_{tg}.parquet")
+    coefs = pl.read_parquet(out / f"coefs_{tg}.parquet")
 
-    print(f"\n=== T={T}: moments (paper Table 1: median is 0.549, corr(is, iv) 0.356) ===")
+    print(f"\n=== {tg}: moments (paper Table 1: median is 0.549, corr(is, iv) 0.356) ===")
     print(sig.select(pl.col("is").median().alias("median_is"), pl.col("iv").median().alias("median_iv"),
                      pl.corr("is", "iv").alias("corr_is_iv"), pl.corr("is", "iv_1m").alias("corr_is_iv1m"),
                      pl.corr("E_skew", "iv_1m").alias("corr_E_iv1m"), pl.corr("E_skew", "is").alias("corr_E_is")))
@@ -60,8 +62,8 @@ def main() -> None:
             tables.append(t)
             print(f"\n=== {tag} quintiles, % per month (paper VW expected skew: q1-q5 0.67 raw, 1.00 FF3) ===")
             print(t.drop("sort"))
-    pl.concat(sorts, how="diagonal").write_parquet(out / f"sorts_T{T}.parquet")
-    pl.concat(tables).write_csv(out / f"alphas_T{T}.csv")
+    pl.concat(sorts, how="diagonal").write_parquet(out / f"sorts_{tg}.parquet")
+    pl.concat(tables).write_csv(out / f"alphas_{tg}.csv")
 
     sig = L.residualize(sig, "score", "iv_1m", "score_ex_ivol")
     ics = []
@@ -69,7 +71,7 @@ def main() -> None:
         ic = L.monthly_ic(sig, col)
         ics.append(ic.with_columns(pl.lit(col).alias("signal")))
         print(f"\nmonthly rank IC, {col}: {L.ic_stats(ic)}")
-    pl.concat(ics).write_parquet(out / f"ics_T{T}.parquet")
+    pl.concat(ics).write_parquet(out / f"ics_{tg}.parquet")
 
 
 if __name__ == "__main__":
