@@ -10,8 +10,10 @@ Replication of Boyer, Mitton & Vorkink (2010, RFS), "Expected Idiosyncratic Skew
 | 1–2. Monthly panel, moments, expected-skew regression | `build_signal.py --T 60 24` | `panel`, `signal_T{T}`, `coefs_T{T}` |
 | 3–4. Quintile sorts, factor alphas, ICs | `run_tests.py --T 60` | `sorts_`, `alphas_`, `ics_T{T}`, `ff_monthly` |
 | 5. Optimized active books (5% TE, beta-neutral) | `run_backtest.py --T 60 --book long_only` | `weights_`, `perf_`, `checks_`, `factor_alpha_` |
+| 5b. Variants: other scores, smoothing, turnover penalty | `run_backtest.py --signal score_is --smooth 3 --kappa 0.002` | same, tag suffix |
+| 6. Diagnostics: signal anatomy, IC decay/buckets, alt signals, book attribution | `diagnostics.py --T 60` | `diag_T{T}_*.csv` |
 | Report | `expected_idiosyncratic_skewness.ipynb` | |
 
-Slurm: `mkdir -p logs && sbatch build.sbatch`, then `sbatch run_backtest.sbatch`. Core code is in `skew_lib.py`.
+Slurm: `mkdir -p logs && sbatch build.sbatch`, then `sbatch run_backtest.sbatch` and `sbatch run_variants.sbatch`, then `sbatch diagnostics.sbatch`. Core code is in `skew_lib.py`.
 
 Data, `results/` and `logs/` are not tracked.

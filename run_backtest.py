@@ -4,6 +4,11 @@ Books (both: sum h = 0, beta'h = 0, ex-ante TE <= 5%, alpha = 0.05 * score * spe
   long_only   h >= -benchmark weight (the fund's mandate)
   long_short  no position limits (raw strength of the signal)
 
+Variants (each adds a suffix to the output tag; defaults reproduce the base run):
+  --signal  score | score_is | score_iv1m | score_ex_ivol   (see skew_lib.add_alt_scores)
+  --smooth  k     average the score over the last k months (slower signal, less turnover)
+  --kappa   c     linear turnover penalty in alpha units (e.g. 0.002 = 10 bp / sqrt(1/4 year))
+
 Writes results/: weights_T{T}_{book}.parquet, perf_T{T}_{book}.parquet, checks_T{T}_{book}.parquet,
 factor_alpha_T{T}_{book}.csv. Run on a compute node (run_backtest.sbatch).
 
@@ -24,15 +29,24 @@ def main() -> None:
     parser.add_argument("--T", type=int, default=60)
     parser.add_argument("--book", choices=["long_only", "long_short"], default="long_only")
     parser.add_argument("--max-gross", type=float, default=None, help="cap on sum |h| (long_short)")
+    parser.add_argument("--signal", default="score", choices=["score", "score_is", "score_iv1m", "score_ex_ivol"])
+    parser.add_argument("--smooth", type=int, default=1, help="average the score over the last k months")
+    parser.add_argument("--kappa", type=float, default=0.0, help="turnover penalty, alpha units")
     parser.add_argument("--out", default="results")
     args = parser.parse_args()
     out, T, book = Path(args.out), args.T, args.book
     tag = f"T{T}_{book}"
+    if args.signal != "score":
+        tag += f"_{args.signal}"
+    if args.smooth > 1:
+        tag += f"_sm{args.smooth}"
+    if args.kappa > 0:
+        tag += f"_k{args.kappa:g}"
     pl.Config.set_tbl_cols(20).set_tbl_width_chars(200)
 
-    sig = pl.read_parquet(out / f"signal_T{T}.parquet")
+    sig = L.smooth_score(L.add_alt_scores(pl.read_parquet(out / f"signal_T{T}.parquet")), args.signal, args.smooth)
     panel = pl.read_parquet(out / "panel.parquet")
-    data = L.backtest_input(sig, panel)
+    data = L.backtest_input(sig, panel, signal=args.signal)
     print(f"{tag}: {data['date'].n_unique()} monthly rebalances, ~{data.height // data['date'].n_unique():,} names each",
           flush=True)
 
@@ -40,7 +54,8 @@ def main() -> None:
     if w_path.exists():
         weights = pl.read_parquet(w_path)
     else:
-        weights = L.backtest_path(data, long_only=book == "long_only", max_gross=args.max_gross, label=tag)
+        weights = L.backtest_path(data, long_only=book == "long_only", max_gross=args.max_gross, label=tag,
+                                  kappa=args.kappa)
         weights.write_parquet(w_path)
 
     checks = L.post_checks(weights, data)

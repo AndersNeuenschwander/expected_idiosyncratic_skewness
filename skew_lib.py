@@ -303,15 +303,41 @@ def ic_stats(ics: pl.DataFrame) -> dict:
 
 # ---------------------------------------------------------------- optimization (from botq/botq_lib.py)
 
-def backtest_input(sig: pl.DataFrame, panel: pl.DataFrame) -> pl.DataFrame:
+def add_alt_scores(sig: pl.DataFrame) -> pl.DataFrame:
+    """Alternative scores (all z-scored per month, oriented so high = high expected return):
+    score_is      -z(lagged realized skew `is`): the raw-skew signal, no regression
+    score_iv1m    -z(1-month idiosyncratic vol): the Ang et al. IVOL puzzle on its own
+    score_ex_ivol  score after removing its per-month linear fit on iv_1m"""
+    def negz(c: str) -> pl.Expr:
+        x = pl.col(c)
+        return -(x - x.mean().over("month")) / x.std().over("month")
+
+    out = sig.with_columns(_winsor("is").alias("_isw"), _winsor("iv_1m").alias("_ivw"))
+    out = out.with_columns(negz("_isw").alias("score_is"), negz("_ivw").alias("score_iv1m")).drop("_isw", "_ivw")
+    return residualize(out, "score", "iv_1m", "score_ex_ivol")
+
+
+def smooth_score(sig: pl.DataFrame, col: str, months: int) -> pl.DataFrame:
+    """Replaces `col` with the mean of its last `months` monthly values per barrid (calendar window), re-z-scored
+    per month. Slows the signal down to cut turnover; months=1 returns sig unchanged."""
+    if months <= 1:
+        return sig
+    x = pl.col("_sm")
+    return (sig.sort("barrid", "month")
+            .with_columns(pl.col(col).rolling_mean_by("month", window_size=f"{months}mo").over("barrid").alias("_sm"))
+            .with_columns(((x - x.mean().over("month")) / x.std().over("month")).alias(col)).drop("_sm"))
+
+
+def backtest_input(sig: pl.DataFrame, panel: pl.DataFrame, signal: str = "score") -> pl.DataFrame:
     """date (month_end), barrid, alpha, predicted_beta, benchmark_weight, ret_next for every in-universe,
-    alive name with a risk model. Unscored names keep alpha 0 so they stay in the universe.
-    Benchmark = market-cap weights over that set (what sfd.load_benchmark does over in_universe)."""
+    alive name with a risk model. alpha = IC * sig[signal] * specific_risk. Unscored names keep alpha 0 so
+    they stay in the universe. Benchmark = market-cap weights over that set (what sfd.load_benchmark does
+    over in_universe)."""
     uni = panel.filter(pl.col("in_universe") & pl.col("alive")).drop_nulls(["predicted_beta", "specific_risk", "market_cap"])
     uni = uni.filter(pl.col("month").is_between(sig["month"].min(), sig["month"].max()))
     return (
         uni.select("month", "month_end", "barrid", "specific_risk", "predicted_beta", "market_cap", "ret_next")
-        .join(sig.select("month", "barrid", "score"), on=["month", "barrid"], how="left")
+        .join(sig.select("month", "barrid", pl.col(signal).alias("score")), on=["month", "barrid"], how="left")
         .with_columns(
             (IC * pl.col("score") * pl.col("specific_risk")).fill_nan(None).fill_null(0.0).alias("alpha"),
             (pl.col("market_cap") / pl.col("market_cap").sum().over("month")).alias("benchmark_weight"),
@@ -321,11 +347,16 @@ def backtest_input(sig: pl.DataFrame, panel: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def solve_active(alphas, betas, X, F, D, target: float = TARGET_TE, bench=None, max_gross: float | None = None):
-    """max a'h  s.t.  1'h = 0, beta'h = 0, h'(XFX' + diag D)h <= target^2 [, h >= -bench] [, sum|h| <= max_gross].
+def solve_active(alphas, betas, X, F, D, target: float = TARGET_TE, bench=None, max_gross: float | None = None,
+                 h_prev=None, kappa: float = 0.0):
+    """max a'h - kappa |h - h_prev|_1  s.t.  1'h = 0, beta'h = 0, h'(XFX' + diag D)h <= target^2
+    [, h >= -bench] [, sum|h| <= max_gross].
 
-    Same as botq_lib.solve_active without the cost and factor-neutral options: missing specific variances
-    are floored at the median, F is made PSD, alphas are rescaled for conditioning, SCS backs up CLARABEL.
+    Same as botq_lib.solve_active without the factor-neutral option: missing specific variances are floored
+    at the median, F is made PSD, alphas are rescaled for conditioning, SCS backs up CLARABEL.
+    kappa (alpha units, annual decimal) charges a linear cost on trades away from h_prev, so a trade happens
+    only when its alpha gain beats the cost. A signal that lasts a fraction f of a year earns about
+    alpha * sqrt(f), so a one-way cost c is covered when alpha > c / sqrt(f): kappa ~ c / sqrt(f).
     Returns (h or None, solver, status).
     """
     import cvxpy as cp
@@ -343,7 +374,11 @@ def solve_active(alphas, betas, X, F, D, target: float = TARGET_TE, bench=None, 
         constraints.append(h >= -bench)
     if max_gross is not None:
         constraints.append(cp.norm1(h) <= max_gross)
-    problem = cp.Problem(cp.Maximize(a @ h), constraints)
+    objective = a @ h
+    if kappa > 0:
+        prev = np.zeros(len(alphas)) if h_prev is None else h_prev
+        objective = objective - (kappa / scale if scale > 0 else kappa) * cp.norm1(h - prev)
+    problem = cp.Problem(cp.Maximize(objective), constraints)
     status = "not solved"
     for solver in ("CLARABEL", "SCS"):
         try:
@@ -357,9 +392,10 @@ def solve_active(alphas, betas, X, F, D, target: float = TARGET_TE, bench=None, 
 
 
 def backtest_path(data: pl.DataFrame, long_only: bool, target: float = TARGET_TE,
-                  max_gross: float | None = None, label: str = "") -> pl.DataFrame:
-    """One solve per rebalance date. Output: date, barrid, weight (active h), active_risk, solver.
-    A date with no solution keeps the previous holdings."""
+                  max_gross: float | None = None, label: str = "", kappa: float = 0.0) -> pl.DataFrame:
+    """One solve per rebalance date, in order (each starts from the previous holdings for the kappa cost).
+    Output: date, barrid, weight (active h), active_risk, solver. A date with no solution keeps the
+    previous holdings."""
     import sf_quant.data as sfd
 
     held: dict[str, float] = {}
@@ -372,7 +408,8 @@ def backtest_path(data: pl.DataFrame, long_only: bool, target: float = TARGET_TE
             X, F, D = sfd.construct_factor_model_components(date_, ids)
             h, solver, status = solve_active(
                 sub["alpha"].to_numpy(), sub["predicted_beta"].to_numpy(), X, F, D, target,
-                bench=sub["benchmark_weight"].to_numpy() if long_only else None, max_gross=max_gross)
+                bench=sub["benchmark_weight"].to_numpy() if long_only else None, max_gross=max_gross,
+                h_prev=np.array([held.get(b, 0.0) for b in ids]), kappa=kappa)
         except Exception as err:
             h, solver, status = None, None, f"{type(err).__name__}: {err}"
         if h is None:
