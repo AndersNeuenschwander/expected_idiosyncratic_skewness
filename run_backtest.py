@@ -33,7 +33,7 @@ def main() -> None:
     parser.add_argument("--smooth", type=int, default=1, help="average the score over the last k months")
     parser.add_argument("--kappa", type=float, default=0.0, help="turnover penalty, alpha units")
     parser.add_argument("--resid", choices=L.RESIDS, default="barra", help="which signal (tag T{T} or T{T}_ff3)")
-    parser.add_argument("--out", default="results")
+    parser.add_argument("--out", default=L.RESULTS_DIR)
     args = parser.parse_args()
     out, T, book = Path(args.out), args.T, args.book
     tag = f"{L.tag(T, args.resid)}_{book}"
@@ -45,15 +45,15 @@ def main() -> None:
         tag += f"_k{args.kappa:g}"
     pl.Config.set_tbl_cols(20).set_tbl_width_chars(200)
 
-    sig = L.smooth_score(L.add_alt_scores(pl.read_parquet(out / f"signal_{L.tag(T, args.resid)}.parquet")), args.signal, args.smooth)
-    panel = pl.read_parquet(out / "panel.parquet")
+    sig = L.smooth_score(L.add_alt_scores(L.read_training_parquet(out / f"signal_{L.tag(T, args.resid)}.parquet")), args.signal, args.smooth)
+    panel = L.read_training_parquet(out / "panel.parquet")
     data = L.backtest_input(sig, panel, signal=args.signal)
     print(f"{tag}: {data['date'].n_unique()} monthly rebalances, ~{data.height // data['date'].n_unique():,} names each",
           flush=True)
 
     w_path = out / f"weights_{tag}.parquet"
     if w_path.exists():
-        weights = pl.read_parquet(w_path)
+        weights = L.read_training_parquet(w_path)
     else:
         weights = L.backtest_path(data, long_only=book == "long_only", max_gross=args.max_gross, label=tag,
                                   kappa=args.kappa)
@@ -73,7 +73,7 @@ def main() -> None:
     print(perf.select(pl.col("turnover").mean().alias("avg_turnover"), pl.col("gross_lev").mean().alias("avg_gross_lev")))
 
     ff_path = out / "ff_monthly.parquet"
-    ff = pl.read_parquet(ff_path) if ff_path.exists() else L.monthly_ff(
+    ff = L.read_training_parquet(ff_path) if ff_path.exists() else L.monthly_ff(
         data["date"].min(), data["date"].max() + dt.timedelta(days=40))
     fa = L.alpha_table(perf.select("month", "gross", "net"), ff, ["gross", "net"])
     fa.write_csv(out / f"factor_alpha_{tag}.csv")

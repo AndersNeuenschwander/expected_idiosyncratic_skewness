@@ -22,14 +22,23 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--T", type=int, default=60)
     parser.add_argument("--resid", choices=L.RESIDS, default="barra", help="which signal (tag T{T} or T{T}_ff3)")
-    parser.add_argument("--out", default="results")
+    parser.add_argument("--input", default=L.RESULTS_DIR)
+    parser.add_argument("--out", default=None)
     args = parser.parse_args()
-    out, T = Path(args.out), args.T
+    source, T = Path(args.input), args.T
+    out = Path(args.out) if args.out else source / ("return_prediction_market_adjusted" if args.resid == "barra" else "return_prediction_ff3_legacy")
+    if out.resolve() == source.resolve():
+        parser.error("--out must differ from the first-stage input directory")
+    out.mkdir(parents=True, exist_ok=True)
+    if args.resid == "barra":
+        from run_return_prediction import run
+        run([T], source, out)
+        return
     tg = L.tag(T, args.resid)
     pl.Config.set_tbl_cols(20).set_tbl_width_chars(200)
 
-    sig = pl.read_parquet(out / f"signal_{tg}.parquet")
-    coefs = pl.read_parquet(out / f"coefs_{tg}.parquet")
+    sig = L.read_training_parquet(source / f"signal_{tg}.parquet")
+    coefs = L.read_training_parquet(source / f"coefs_{tg}.parquet")
 
     print(f"\n=== {tg}: moments (paper Table 1: median is 0.549, corr(is, iv) 0.356) ===")
     print(sig.select(pl.col("is").median().alias("median_is"), pl.col("iv").median().alias("median_iv"),
@@ -47,7 +56,7 @@ def main() -> None:
     # Reuse the cache only if it covers this T's window (T=24 starts years before T=60).
     ff_path = out / "ff_monthly.parquet"
     start, end = sig["month_end"].min(), sig["month_end"].max() + dt.timedelta(days=40)
-    ff = pl.read_parquet(ff_path) if ff_path.exists() else None
+    ff = L.read_training_parquet(ff_path) if ff_path.exists() else None
     if ff is None or ff["month"].min() > sig["month"].min():
         ff = L.monthly_ff(start, end)
         ff.write_parquet(ff_path)
@@ -72,6 +81,7 @@ def main() -> None:
         ics.append(ic.with_columns(pl.lit(col).alias("signal")))
         print(f"\nmonthly rank IC, {col}: {L.ic_stats(ic)}")
     pl.concat(ics).write_parquet(out / f"ics_{tg}.parquet")
+
 
 
 if __name__ == "__main__":

@@ -1,46 +1,57 @@
-"""Step 0: how far back does the Silver Fund data go, and do the columns we need exist?
+"""Inspect training-period coverage and a small sample through sf-quant.
 
-Run on Fulton from ~/Projects/expected_idiosyncratic_skewness (login node is fine, it only reads schemas):
-    ../optimizer/.venv/bin/python check_data.py
+    .venv/bin/python check_data.py
+
+Only filenames within 2000–2019 are included in coverage. No holdout
+observations are requested. sf-quant may inspect shared Parquet metadata.
 """
 
+import datetime as dt
 import os
-import re
 from pathlib import Path
 
-import dotenv
 import polars as pl
+import sf_quant.data as sfd
 
-dotenv.load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=True)
-base = Path(os.environ["ROOT"]) / "groups/grp_quant/database" / os.environ["DATABASE"]
-
-
-def years(table: str) -> list[int]:
-    found = sorted(int(m.group(1)) for f in (base / table).glob("*.parquet")
-                   if (m := re.search(r"(\d{4})\.parquet$", f.name)))
-    return found
+from project_config import TRAIN_START, TRAIN_END, configure_data
 
 
-for table in ["assets", "exposures", "covariances", "ff5_factors", "factors"]:
-    ys = years(table)
-    print(f"{table:12s} {ys[0] if ys else None} - {ys[-1] if ys else None}  ({len(ys)} files)")
+def main() -> None:
+    configure_data()
+    base = Path(os.environ["ROOT"]) / "groups/grp_quant/database" / os.environ["DATABASE"]
+    print(f"Training period: {TRAIN_START} through {TRAIN_END}")
+    coverage = {}
+    for table in ("assets", "exposures", "covariances", "factors"):
+        ys = [year for year in range(TRAIN_START.year, TRAIN_END.year + 1)
+              if (base / table / f"{table}_{year}.parquet").is_file()]
+        coverage[table] = ys
+        missing = sorted(set(range(TRAIN_START.year, TRAIN_END.year + 1)) - set(ys))
+        print(f"{table:12s}: {len(ys)}/20 training-year files; missing: {missing or 'none'}")
+    if not coverage["assets"]:
+        raise RuntimeError("No training asset files found; check ROOT and DATABASE in .env")
 
-first = years("assets")[0]
-schema = pl.scan_parquet(base / "assets" / f"assets_{first}.parquet").collect_schema()
-need = ["date", "barrid", "return", "specific_return", "specific_risk", "market_cap",
-        "predicted_beta", "price", "in_universe"]
-print("\nassets columns missing:", [c for c in need if c not in schema] or "none")
+    # Fama-French is a shared file in this database, not annual partitions.
+    ff = sfd.load_fama_french(TRAIN_START, TRAIN_END)
+    ff_years = set(ff["date"].dt.year().unique().to_list())
+    missing_ff = sorted(set(range(TRAIN_START.year, TRAIN_END.year + 1)) - ff_years)
+    print(f"ff5_factors : training years missing: {missing_ff or 'none'}; {ff.height:,} daily rows")
 
-# first date with a real in-universe cross-section and non-null specific returns
-sample = (
-    pl.scan_parquet(base / "assets" / f"assets_{first}.parquet")
-    .filter(pl.col("in_universe"))
-    .group_by(pl.col("date").dt.month().alias("month"))
-    .agg(pl.len().alias("rows"), pl.col("specific_return").is_not_null().mean().alias("share_spec_ret"))
-    .sort("month")
-    .collect()
-)
-print(f"\nin-universe rows by month in {first}:\n{sample}")
+    first = coverage["assets"][0]
+    # Native loader, restricted to the first calendar week of training coverage.
+    sample = sfd.load_assets(
+        start=dt.date(first, 1, 1), end=dt.date(first, 1, 7),
+        columns=["date", "barrid", "return", "specific_return", "specific_risk",
+                 "market_cap", "predicted_beta", "price", "in_universe"],
+        in_universe=True,
+    )
+    print("\nTraining sample:", sample.shape)
+    print(sample.group_by("date").agg(
+        pl.len().alias("in_universe_rows"),
+        pl.col("specific_return").is_not_null().mean().alias("share_spec_ret"),
+    ).sort("date"))
+    for T in (60, 24):
+        print(f"T={T}: full-window signal warm-up is about {2*T//12} years from {first}")
 
-for T in (60, 24):
-    print(f"T={T}: first expected-skew signal at about {first + 2 * T // 12}")
+
+if __name__ == "__main__":
+    main()

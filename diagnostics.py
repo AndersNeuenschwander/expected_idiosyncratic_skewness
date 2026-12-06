@@ -169,6 +169,7 @@ def attribution(books: dict[str, pl.DataFrame], data: pl.DataFrame, panel: pl.Da
     styles, sectors = set(sfd.get_factor_names("style")), set(sfd.get_factor_names("sector"))
     dates = sorted({d for w in books.values() for d in w["date"].unique().to_list()})
     first, last = min(dates), max(dates) + dt.timedelta(days=40)
+    first, last = L.training_range(first, last)
     fr = sfd.load_factors(first, last)
     fnames = [c for c in fr.columns if c != "date"]
     f_m = (fr.group_by(pl.col("date").dt.truncate("1mo").alias("month"))
@@ -226,17 +227,17 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--T", type=int, default=60)
     parser.add_argument("--resid", choices=L.RESIDS, default="barra", help="which signal (tag T{T} or T{T}_ff3)")
-    parser.add_argument("--out", default="results")
+    parser.add_argument("--out", default=L.RESULTS_DIR)
     parser.add_argument("--no-attrib", action="store_true", help="skip the Barra factor attribution")
     args = parser.parse_args()
     out, T = Path(args.out), args.T
     tg = L.tag(T, args.resid)
     pl.Config.set_tbl_cols(20).set_tbl_width_chars(220).set_tbl_rows(60)
 
-    sig = L.add_alt_scores(pl.read_parquet(out / f"signal_{tg}.parquet"))
-    panel = pl.read_parquet(out / "panel.parquet")
+    sig = L.add_alt_scores(L.read_training_parquet(out / f"signal_{tg}.parquet"))
+    panel = L.read_training_parquet(out / "panel.parquet")
     ff_path = out / "ff_monthly.parquet"
-    ff = pl.read_parquet(ff_path) if ff_path.exists() else None
+    ff = L.read_training_parquet(ff_path) if ff_path.exists() else None
     if ff is None or ff["month"].min() > sig["month"].min():
         ff = L.monthly_ff(sig["month_end"].min(), sig["month_end"].max() + dt.timedelta(days=40))
         ff.write_parquet(ff_path)
@@ -249,7 +250,7 @@ def main() -> None:
     show("5. VW expected-skew spread, raw vs beta-neutral, % per month", beta_neutral_spread(sig, ff), out, p + "beta_neutral.csv")
 
     others = [f"{tg}_{r}" for r in L.RESIDS if r != "barra"]  # keep T60_ff3_* books out of the T60 run
-    books = {f.stem.removeprefix("weights_"): pl.read_parquet(f) for f in sorted(out.glob(f"weights_{tg}_*.parquet"))
+    books = {f.stem.removeprefix("weights_"): L.read_training_parquet(f) for f in sorted(out.glob(f"weights_{tg}_*.parquet"))
              if not any(f.stem.removeprefix("weights_").startswith(o) for o in others)}
     if not books:
         print(f"\nno results/weights_{tg}_*.parquet yet: run run_backtest.py for book diagnostics")

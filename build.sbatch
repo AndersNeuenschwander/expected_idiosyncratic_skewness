@@ -8,8 +8,8 @@
 
 # Steps 1-4. From ~/Projects/expected_idiosyncratic_skewness:  mkdir -p logs && sbatch build.sbatch
 cd "$SLURM_SUBMIT_DIR"
-set -a; source ../.env; set +a
-PY=../optimizer/.venv/bin/python
+set -euo pipefail
+PY=.venv/bin/python
 
 $PY build_signal.py --T 60 24
 $PY run_tests.py --T 60

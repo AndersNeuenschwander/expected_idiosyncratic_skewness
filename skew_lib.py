@@ -19,13 +19,15 @@ import os
 import re
 from pathlib import Path
 
-import dotenv
 import numpy as np
 import polars as pl
 
-# ~/Projects/.env (ROOT, DATABASE). Load it before sf_quant is imported: sf_quant's own load_dotenv
-# searches from site-packages and can miss it when run as a script.
-dotenv.load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=True)
+from project_config import (
+    RESULTS_DIR, TRAIN_START, TRAIN_END, configure_data,
+    read_training_parquet, training_range,
+)
+
+configure_data()
 
 IC = 0.05          # Grinold-Kahn IC used to scale scores into alphas (fund convention)
 TARGET_TE = 0.05   # annual active risk cap
@@ -56,7 +58,9 @@ def tag(T: int, resid: str = "barra") -> str:
 def data_years(table: str = "assets") -> list[int]:
     """Years with a parquet file for `table` in the research database."""
     base = Path(os.environ["ROOT"]) / "groups/grp_quant/database" / os.environ["DATABASE"] / table
-    return sorted(int(m.group(1)) for f in base.glob("*.parquet") if (m := re.search(r"(\d{4})\.parquet$", f.name)))
+    return sorted(int(m.group(1)) for f in base.glob("*.parquet")
+                  if (m := re.search(r"(\d{4})\.parquet$", f.name))
+                  and TRAIN_START.year <= int(m.group(1)) <= TRAIN_END.year)
 
 
 def monthly_panel(first_year: int, last_year: int) -> pl.DataFrame:
@@ -69,6 +73,9 @@ def monthly_panel(first_year: int, last_year: int) -> pl.DataFrame:
     """
     import sf_quant.data as sfd
 
+    first_year, last_year = max(first_year, TRAIN_START.year), min(last_year, TRAIN_END.year)
+    if first_year > last_year:
+        raise ValueError("No training years requested")
     parts = []
     for year in range(first_year, last_year + 1):
         d = sfd.load_assets(start=dt.date(year, 1, 1), end=dt.date(year, 12, 31), columns=ASSET_COLS)
@@ -140,6 +147,9 @@ def ff3_sums(first_year: int, last_year: int) -> pl.DataFrame:
     y = daily total return - rf (decimal). z_ccc is the day count. Days without FF factors are dropped."""
     import sf_quant.data as sfd
 
+    first_year, last_year = max(first_year, TRAIN_START.year), min(last_year, TRAIN_END.year)
+    if first_year > last_year:
+        raise ValueError("No training years requested")
     parts = []
     for year in range(first_year, last_year + 1):
         start, end = dt.date(year, 1, 1), dt.date(year, 12, 31)
@@ -162,7 +172,8 @@ def ff3_sums(first_year: int, last_year: int) -> pl.DataFrame:
 def ff3_resid_moments(S: np.ndarray, min_n: float) -> tuple[np.ndarray, np.ndarray]:
     """S: (R, 35) window sums in _MONO_COLS order. Returns (iv, is) of the residuals e = y - x'b of the OLS fit
     of y on [1, mkt_rf, smb, hml] inside each window (NaN where N < min_n or the fit is degenerate).
-    With an intercept the residuals average 0, so m2 = sum e^2 / N and m3 = sum e^3 / N; e = c'z, c = [1, -b]."""
+    Uncentered residual moments use N-1 for volatility and N-2 for skewness (paper footnote 4);
+    e = c'z, c = [1, -b]."""
     R = S.shape[0]
     iv, sk = np.full(R, np.nan), np.full(R, np.nan)
     n = S[:, _MONO.index((1, 1, 1))]
@@ -182,8 +193,8 @@ def ff3_resid_moments(S: np.ndarray, min_n: float) -> tuple[np.ndarray, np.ndarr
         b[ok] = np.linalg.solve(xtx[ok], xty[ok][..., None])[..., 0]
         cvec = np.column_stack([np.ones(len(r)), -b])
         N = S2[:, 1, 1]
-        m2 = np.einsum("ri,rij,rj->r", cvec, S2, cvec) / N
-        m3 = np.einsum("ri,rj,rk,rijk->r", cvec, cvec, cvec, T3) / N
+        m2 = np.einsum("ri,rij,rj->r", cvec, S2, cvec) / (N - 1)
+        m3 = np.einsum("ri,rj,rk,rijk->r", cvec, cvec, cvec, T3) / (N - 2)
         good = ok & (m2 > 0)
         iv[r[good]] = np.sqrt(m2[good])
         sk[r[good]] = m3[good] / m2[good] ** 1.5
@@ -193,13 +204,13 @@ def ff3_resid_moments(S: np.ndarray, min_n: float) -> tuple[np.ndarray, np.ndarr
 def add_moments(p: pl.DataFrame, T: int, resid: str = "barra", ff3: pl.DataFrame | None = None) -> pl.DataFrame:
     """Adds is, iv (T-month window), iv_1m, mom (t-12..t-2), small/medium (in-universe cap terciles).
 
-    resid="barra": moments of daily Barra specific returns. Central moments from rolling sums:
-    mu = S1/N, m2 = S2/N - mu^2, m3 = S3/N - 3 mu S2/N + 2 mu^3.
+    resid="barra": uncentered moments of daily Barra specific returns:
+    m2 = S2/(N-1), m3 = S3/(N-2), following paper equations 1-2 and footnote 4.
     resid="ff3": the paper's definition. Residuals of each stock's OLS of daily excess return on the FF3
     factors inside the window (one regression per stock and window, solved from ff3_sums; see ff3_resid_moments).
     iv_1m uses the same residual definition (a one-month regression for ff3).
     Windows are by calendar month (rolling_sum_by), so a missing month shortens N instead of
-    stretching the window. The paper's 1/2 degree-of-freedom adjustments are negligible at N ~ 1000.
+    stretching the window. Footnote 4 adjustments also apply to one-month volatility.
     """
     win = f"{T}mo"
 
@@ -210,15 +221,13 @@ def add_moments(p: pl.DataFrame, T: int, resid: str = "barra", ff3: pl.DataFrame
         N=roll("n", win), S1=roll("s1", win), S2=roll("s2", win), S3=roll("s3", win),
         has_ret=(pl.col("n_ret") > 0).cast(pl.Int32),
     )
-    mu = pl.col("S1") / pl.col("N")
-    m2 = pl.col("S2") / pl.col("N") - mu**2
-    m3 = pl.col("S3") / pl.col("N") - 3 * mu * pl.col("S2") / pl.col("N") + 2 * mu**3
-    ok = (pl.col("N") >= MIN_FRAC * 21 * T) & (m2 > 0)
-    mu1 = pl.col("s1") / pl.col("n")
+    m2 = pl.col("S2") / (pl.col("N") - 1)
+    m3 = pl.col("S3") / (pl.col("N") - 2)
+    ok = (pl.col("N") >= MIN_FRAC * 21 * T) & (pl.col("N") > 2) & (m2 > 0)
     p = p.with_columns(
         pl.when(ok).then(m3 / m2**1.5).alias("is"),
         pl.when(ok).then(m2.sqrt()).alias("iv"),
-        pl.when(pl.col("n") >= 15).then((pl.col("s2") / pl.col("n") - mu1**2).sqrt()).alias("iv_1m"),
+        pl.when(pl.col("n") >= 15).then((pl.col("s2") / (pl.col("n") - 1)).sqrt()).alias("iv_1m"),
         roll("log_ret", "11mo").alias("_lr11"),   # months t-10..t
         roll("has_ret", "11mo").alias("_n11"),
     )
@@ -261,7 +270,49 @@ def _design(df: pl.DataFrame, n_ind: int, suffix: str = "") -> np.ndarray:
     return np.column_stack([cont, ind])
 
 
-def expected_skew(p: pl.DataFrame, T: int, min_obs: int = 200) -> tuple[pl.DataFrame, pl.DataFrame]:
+def fama_macbeth_summary(coefficients: pl.DataFrame, distributions: pl.DataFrame,
+                        horizon: int) -> pl.DataFrame:
+    """Equal-month coefficient means; IID and Newey-West t tests of those means.
+
+    Use H-1 Bartlett lags for overlapping H-month moment windows, capped at
+    months-1. These are time-series tests, not averages of cross-sectional t's.
+    """
+    import statsmodels.api as sm
+
+    valid = coefficients.filter(pl.col("estimated") & pl.col("full_rank"))
+    valid = valid.join(distributions.select("month", "residual_variance", "residual_mse"), on="month")
+    rows = []
+    for (term,), group in valid.partition_by("term", as_dict=True).items():
+        group = group.sort("month")
+        b = group["coefficient"].to_numpy()
+        n = len(b)
+        lags = min(horizon - 1, n - 1)
+        se = float(b.std(ddof=1) / np.sqrt(n)) if n > 1 else float("nan")
+        if n > 1:
+            hac = sm.OLS(b, np.ones((n, 1))).fit(
+                cov_type="HAC", cov_kwds={"maxlags": lags, "use_correction": True})
+            se_hac, t_hac = float(hac.bse[0]), float(hac.tvalues[0])
+        else:
+            se_hac = t_hac = float("nan")
+        months = group["month"].to_list()
+        rows.append({
+            "horizon_months": horizon, "resid_definition": group["resid_definition"][0],
+            "term": term, "months": n, "first_month": months[0], "last_month": months[-1],
+            "has_month_gaps": any((b.year-a.year)*12+b.month-a.month != 1
+                                  for a, b in zip(months, months[1:])),
+            "mean_coefficient": float(b.mean()), "std_error_mean_iid": se,
+            "t_mean_iid": float(b.mean()/se) if se > 0 else float("nan"),
+            "std_error_mean_hac": se_hac, "t_mean_hac": t_hac, "hac_lags": lags,
+            "mean_residual_variance": group["residual_variance"].mean(),
+            "mean_residual_mse": group["residual_mse"].mean(),
+            "mean_adj_r2": group["adj_r2"].mean(), "mean_n_fit": group["n_fit"].mean(),
+        })
+    return pl.DataFrame(rows)
+
+
+def expected_skew(p: pl.DataFrame, T: int, min_obs: int = 200,
+                  diagnostics_out: Path | None = None, resid_name: str = "barra",
+                  fit_filter_col: str | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Returns (signal, coefs).
 
     signal: month, month_end, barrid, is, iv, iv_1m, mom, E_skew, score + what the tests/backtest need.
@@ -269,12 +320,19 @@ def expected_skew(p: pl.DataFrame, T: int, min_obs: int = 200) -> tuple[pl.DataF
     Fit sample at t: in-universe at t-T with all lagged variables and is_t. Prediction sample at t:
     in-universe and alive at t with all current variables. Only information known at t is used.
     """
+    import statsmodels.api as sm
+
+    coefficient_rows, residual_frames, distribution_rows = [], [], []
     n_ind = int(p["industry"].max()) + 1
     lag_cols = [*REGRESSORS, "industry", "in_universe"]
+    if fit_filter_col is not None:
+        if fit_filter_col not in p.columns:
+            raise ValueError(f"Missing fit-sample filter column: {fit_filter_col}")
+        lag_cols.append(fit_filter_col)
     lagged = p.select("barrid", pl.col("month").dt.offset_by(f"{T}mo"),
                       *[pl.col(c).alias(f"{c}_lag") for c in lag_cols])
     fit = (p.select("barrid", "month", "is").join(lagged, on=["barrid", "month"], how="inner")
-           .filter(pl.col("in_universe_lag"))
+           .filter(pl.col("in_universe_lag") & (pl.col(f"{fit_filter_col}_lag") if fit_filter_col else pl.lit(True)))
            .drop_nulls(["is", *[f"{c}_lag" for c in REGRESSORS], "industry_lag"]))
     pred = p.filter(pl.col("in_universe") & pl.col("alive")).drop_nulls([*REGRESSORS, "industry"])
 
@@ -285,19 +343,75 @@ def expected_skew(p: pl.DataFrame, T: int, min_obs: int = 200) -> tuple[pl.DataF
         if f is None or f.height < min_obs:
             continue
         X, y = _design(f, n_ind, "_lag"), f["is"].to_numpy()
-        beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+        beta, _, rank, singular_values = np.linalg.lstsq(X, y, rcond=None)
         present = X[:, len(REGRESSORS):].sum(0) > 0
         k = len(REGRESSORS)
         # an industry with no fit observations gets the average industry effect, not 0
         beta[k:][~present] = beta[k:][present].mean()
         resid = y - X @ beta
-        r2 = 1 - resid.var() / y.var()
-        dof = len(y) - (k + present.sum())
-        rows.append({"month": month, "n_fit": len(y), "adj_r2": 1 - (1 - r2) * (len(y) - 1) / dof,
+        r2 = 1 - resid.var() / y.var() if y.var() > 0 else float("nan")
+        dof = len(y) - rank
+        adj_r2 = 1 - (1 - r2) * (len(y) - 1) / dof if dof > 0 else float("nan")
+        rows.append({"month": month, "n_fit": len(y), "rank": int(rank), "df_resid": int(dof),
+                     "adj_r2": adj_r2,
                      **{f"b_{c}": b for c, b in zip(REGRESSORS, beta[:k])}})
+        if diagnostics_out is not None:
+            # Exclude absent industry columns when estimating uncertainty. Their
+            # prediction coefficients above are imputed, not regression estimates.
+            active = np.r_[np.ones(k, dtype=bool), present]
+            xa = X[:, active]
+            ols = sm.OLS(y, xa, hasconst=True).fit()
+            robust = ols.get_robustcov_results(cov_type="HC3")
+            identified = rank == xa.shape[1] and dof > 0
+            names = [*REGRESSORS, *[f"industry_{j}" for j in range(n_ind)]]
+            position = 0
+            for j, name in enumerate(names):
+                estimated = bool(active[j])
+                valid = estimated and identified
+                coefficient_rows.append({
+                    "month": month, "horizon_months": T, "resid_definition": resid_name,
+                    "term": name, "coefficient": float(beta[j]), "estimated": estimated,
+                    "full_rank": bool(identified), "n_fit": len(y), "rank": int(rank),
+                    "df_resid": int(dof), "adj_r2": adj_r2,
+                    "std_error_ols": float(ols.bse[position]) if valid else None,
+                    "t_ols": float(ols.tvalues[position]) if valid else None,
+                    "std_error_hc3": float(robust.bse[position]) if valid else None,
+                    "t_hc3": float(robust.tvalues[position]) if valid else None,
+                })
+                if estimated:
+                    position += 1
+            residual_frames.append(f.select("month", "barrid").with_columns(
+                pl.lit(T).alias("horizon_months"), pl.lit(resid_name).alias("resid_definition"),
+                pl.Series("observed_skew", y), pl.Series("fitted_skew", y - resid),
+                pl.Series("regression_residual", resid)))
+            distribution_rows.append({
+                "month": month, "horizon_months": T, "resid_definition": resid_name,
+                "n_fit": len(y), "rank": int(rank), "df_resid": int(dof),
+                "r2": r2, "adj_r2": adj_r2, "mean": float(resid.mean()),
+                "std": float(resid.std(ddof=1)),
+                "residual_variance": float(resid.var(ddof=1)),
+                "residual_mse": float(resid @ resid / dof) if dof > 0 else float("nan"),
+                "rmse": float(np.sqrt(np.mean(resid**2))),
+                **{name: float(np.quantile(resid, q)) for name, q in
+                   [("min", 0), ("p01", .01), ("p05", .05), ("p25", .25),
+                    ("median", .5), ("p75", .75), ("p95", .95), ("p99", .99), ("max", 1)]},
+            })
         out.append(g.with_columns(pl.Series("E_skew", _design(g, n_ind) @ beta)))
         if len(rows) % 24 == 0:
             print(f"  T={T}: {month:%Y-%m} fit {len(y):,} names, adj R2 {rows[-1]['adj_r2']:.3f}", flush=True)
+
+    if not out:
+        raise ValueError(f"No eligible expected-skewness regressions for T={T}")
+    if diagnostics_out is not None:
+        diagnostics_out = Path(diagnostics_out)
+        diagnostics_out.mkdir(parents=True, exist_ok=True)
+        tg = tag(T, resid_name)
+        pl.DataFrame(coefficient_rows).write_csv(diagnostics_out / f"regression_coefficients_{tg}.csv")
+        pl.concat(residual_frames).write_csv(diagnostics_out / f"regression_residuals_{tg}.csv")
+        distributions = pl.DataFrame(distribution_rows)
+        distributions.write_csv(diagnostics_out / f"regression_residual_distribution_{tg}.csv")
+        fama_macbeth_summary(pl.DataFrame(coefficient_rows), distributions, T).write_csv(
+            diagnostics_out / f"regression_fama_macbeth_summary_{tg}.csv")
 
     e = pl.col("_e")
     sig = (pl.concat(out).with_columns(_winsor("E_skew").alias("_e"))
@@ -316,6 +430,7 @@ def monthly_ff(first: dt.date, last: dt.date) -> pl.DataFrame:
     """
     import sf_quant.data as sfd
 
+    first, last = training_range(first, last)
     ff = sfd.load_fama_french(first, last)
     mom_name = next(f for f in sfd.get_factor_names("style") if "MOMENTUM" in f)
     bm = sfd.load_factors(first, last, factors=[mom_name]).select(
@@ -329,14 +444,17 @@ def monthly_ff(first: dt.date, last: dt.date) -> pl.DataFrame:
 
 def quintile_sorts(sig: pl.DataFrame, col: str, value_weighted: bool = True, n: int = 5) -> pl.DataFrame:
     """month (= realization month t+1), q1..qn, spread = q1 - qn (low `col` minus high `col`)."""
-    s = sig.drop_nulls([col, "ret_next", "market_cap"])
+    s = sig.drop_nulls([col, "market_cap"]).filter(pl.col("market_cap") > 0)
+    # Assign portfolios before observing next-month return availability. Returns
+    # below are conditional on observed returns; stage-specific exports report coverage.
     rank = pl.col(col).rank("ordinal").over("month")
     cnt = pl.col(col).count().over("month")
     w = pl.col("market_cap") if value_weighted else pl.lit(1.0)
     ports = (
         s.with_columns(((rank - 1) * n // cnt + 1).alias("q"), w.alias("w"))
         .group_by("month", "q")
-        .agg(((pl.col("w") * pl.col("ret_next")).sum() / pl.col("w").sum()).alias("r"))
+        .agg(((pl.col("w") * pl.col("ret_next")).sum() /
+              pl.col("w").filter(pl.col("ret_next").is_not_null()).sum()).alias("r"))
         .with_columns(pl.col("month").dt.offset_by("1mo"), pl.format("q{}", pl.col("q")).alias("q"))
         .pivot(on="q", index="month", values="r")
         .sort("month")

@@ -12,9 +12,9 @@
 #   2,3  E_skew score averaged over 3 months + turnover penalty kappa = 0.002 (~10 bp / sqrt(1/4 yr))
 #   mkdir -p logs && sbatch run_variants.sbatch
 cd "$SLURM_SUBMIT_DIR"
-set -a; source ../.env; set +a
+set -euo pipefail
 export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 MKL_NUM_THREADS=4
 
 BOOKS=(long_only long_short long_only long_short)
 ARGS=("--signal score_is" "--signal score_is" "--smooth 3 --kappa 0.002" "--smooth 3 --kappa 0.002")
-../optimizer/.venv/bin/python run_backtest.py --T 60 --book ${BOOKS[$SLURM_ARRAY_TASK_ID]} ${ARGS[$SLURM_ARRAY_TASK_ID]}
+.venv/bin/python run_backtest.py --T 60 --book ${BOOKS[$SLURM_ARRAY_TASK_ID]} ${ARGS[$SLURM_ARRAY_TASK_ID]}

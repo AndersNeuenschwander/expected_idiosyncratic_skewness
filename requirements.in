@@ -1,0 +1,5 @@
+# Latest published sf-quant verified against PyPI on 2026-12-01.
+sf-quant==0.2.10
+# Notebook support and local presentation reading.
+ipykernel>=7.4.0
+pypdf>=7.2.0

@@ -31,17 +31,17 @@ def spearman_by_month(df: pl.DataFrame, a: str, b: str) -> float:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--T", type=int, default=60)
-    parser.add_argument("--out", default="results")
+    parser.add_argument("--out", default=L.RESULTS_DIR)
     args = parser.parse_args()
     out, T = Path(args.out), args.T
     pl.Config.set_tbl_cols(20).set_tbl_width_chars(220).set_tbl_rows(40)
 
-    sigs = {r: L.add_alt_scores(pl.read_parquet(out / f"signal_{L.tag(T, r)}.parquet")) for r in L.RESIDS}
-    coefs = {r: pl.read_parquet(out / f"coefs_{L.tag(T, r)}.parquet") for r in L.RESIDS}
+    sigs = {r: L.add_alt_scores(L.read_training_parquet(out / f"signal_{L.tag(T, r)}.parquet")) for r in L.RESIDS}
+    coefs = {r: L.read_training_parquet(out / f"coefs_{L.tag(T, r)}.parquet") for r in L.RESIDS}
     first = min(s["month_end"].min() for s in sigs.values())
     last = max(s["month_end"].max() for s in sigs.values()) + dt.timedelta(days=40)
     ff_path = out / "ff_monthly.parquet"
-    ff = pl.read_parquet(ff_path) if ff_path.exists() else None
+    ff = L.read_training_parquet(ff_path) if ff_path.exists() else None
     if ff is None or ff["month"].min() > min(s["month"].min() for s in sigs.values()):
         ff = L.monthly_ff(first, last)
         ff.write_parquet(ff_path)

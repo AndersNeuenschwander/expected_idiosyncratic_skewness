@@ -11,8 +11,8 @@
 # Needs results/panel.parquet and signal_T{T}.parquet from build.sbatch.
 #   mkdir -p logs && sbatch build_ff3.sbatch
 cd "$SLURM_SUBMIT_DIR"
-set -a; source ../.env; set +a
-PY=../optimizer/.venv/bin/python
+set -euo pipefail
+PY=.venv/bin/python
 
 $PY build_signal.py --T 60 24 --resid ff3
 $PY run_tests.py --T 60 --resid ff3
