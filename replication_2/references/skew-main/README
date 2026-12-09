@@ -1,0 +1,6 @@
+getskew0.sas: loads in daily data, does some filtering, merges in FF factors
+getskew.sas: gets total and idiosyncratic skewness for each date in sample.  If month is d then data from d-60 months though end of d is used
+xreg.sas: merges characteristics into month stock file.  If month is d then characteristics are observed at end of month d.
+xreg2.sas: regress skew on lag skew, launch forward coefficients, get measure of predskew
+ap2.sas
+ap3.sas alos looks at adding a vol-risk factor for a referee report

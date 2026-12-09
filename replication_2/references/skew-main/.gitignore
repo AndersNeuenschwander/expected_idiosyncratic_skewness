@@ -1,0 +1,14 @@
+# SAS data and output
+*.sas7bdat
+*.sas7bcat
+*.sas7bndx
+*.sas7bitm
+*.lst
+*.log
+
+# large text output
+predskew.txt
+*.csv
+
+# scratch
+tmp/

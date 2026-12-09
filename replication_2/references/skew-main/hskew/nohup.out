@@ -1,0 +1,68 @@
+
+OUT OF RESOURCES  Select:
+  R. Retry
+  N. Tell procedure/DATA step no more resources.
+  C. Cancel Submitted Statements
+  T. Terminate SAS.
+?
+Select:
+  1. Halt DATA step/Proc: SQL
+  C. Cancel the dialog
+  T. Terminate the SAS System
+?
+OUT OF RESOURCES  Select:
+  R. Retry
+  N. Tell procedure/DATA step no more resources.
+  C. Cancel Submitted Statements
+  T. Terminate SAS.
+?
+OUT OF RESOURCES  Select:
+  R. Retry
+  N. Tell procedure/DATA step no more resources.
+  C. Cancel Submitted Statements
+  T. Terminate SAS.
+?
+OUT OF RESOURCES  Select:
+  R. Retry
+  N. Tell procedure/DATA step no more resources.
+  C. Cancel Submitted Statements
+  T. Terminate SAS.
+?
+
+ERROR: File is in use, /data2/home/boyer/hskew/getskew.log.
+
+
+ERROR: File is in use, /data2/home/boyer/hskew/getskew.log.
+
+OUT OF RESOURCES  Select:
+  R. Retry
+  N. Tell procedure/DATA step no more resources.
+  C. Cancel Submitted Statements
+  T. Terminate SAS.
+?
+OUT OF RESOURCES  Select:
+  R. Retry
+  N. Tell procedure/DATA step no more resources.
+  C. Cancel Submitted Statements
+  T. Terminate SAS.
+?
+OUT OF RESOURCES  Select:
+  R. Retry
+  N. Tell procedure/DATA step no more resources.
+  C. Cancel Submitted Statements
+  T. Terminate SAS.
+?
+Select:
+  1. Halt DATA step/Proc: SQL
+  C. Cancel the dialog
+  T. Terminate the SAS System
+?
+
+ERROR: Invalid file, /data2/home/boyer/hskew/26000000000.sas.
+
+OUT OF RESOURCES  Select:
+  R. Retry
+  N. Tell procedure/DATA step no more resources.
+  C. Cancel Submitted Statements
+  T. Terminate SAS.
+?

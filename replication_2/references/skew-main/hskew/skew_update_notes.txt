@@ -1,0 +1,11 @@
+Updating skew files
+
+1) run getskew.sas
+		add new crsp file to data defined on line 18
+
+2) run datclean.sas to append to current skew files and delete any redundant records
+
+3) run full skew file through datclean2.sas
+   this gets rid of records that are stale.
+   for example, the 10-yr skewness keeps getting computed even after the stock delists for quite some time.
+   

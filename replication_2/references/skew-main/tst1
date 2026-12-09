@@ -1,0 +1,14 @@
+options linesize=175 replace=yes; 
+libname ssd '~/hskew/';
+libname csp '~/crsp';
+                                                                                                                                                                                              
+data dat;
+	set ssd.permno17444;
+	
+proc export 
+  data=dat
+  dbms=xlsx 
+  outfile="d17444.xlsx" 
+  replace;
+run;
+
