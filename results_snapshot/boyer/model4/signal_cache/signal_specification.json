@@ -1,0 +1,7 @@
+{
+  "version": "ff3_crsp_model4_monthly_v1",
+  "forecast": "E_t[is_(t+60)], paper model 4, FF3 residuals",
+  "score": "-zscore(E_skew) per month-end over linked in-universe names",
+  "link": "CRSP permno -> barrid by CUSIP",
+  "months": "1995-01-01 through 2019-11-01"
+}

@@ -1,0 +1,19 @@
+{
+  "built_start": "2000-01-01",
+  "built_end": "2019-12-31",
+  "signal_specification": {
+    "version": "barra_daily_60m_full_calendar_raw_z_v2",
+    "horizon_months": 60,
+    "residual": "barra",
+    "centered": false,
+    "moment_denominators": "N-1 and N-2",
+    "min_observations": 1008.0,
+    "initial_calendar_maturity": "five full years from training start before any realized IS estimate",
+    "lag_alignment": "latest stock observation <= d-60 calendar months, at most 7 days stale",
+    "refit": "daily cross-sectional regression, current realized IS_d on lagged X_(d-60mo)",
+    "score": "negative z-score of E_skew, without an additional forecast clipping step",
+    "momentum": "same completed-month characteristic as first stage: t-12..t-2",
+    "source_panel": "/home/andersrn/Projects/eis_andy/results/train_2000_2019/panel.parquet",
+    "source_panel_mtime_ns": 1796775068171549387
+  }
+}

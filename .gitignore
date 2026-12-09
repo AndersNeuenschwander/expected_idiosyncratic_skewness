@@ -11,3 +11,6 @@ __pycache__/
 .venv
 .venv/
 *.pdf
+# committed aggregate results for the notebook (export_results_snapshot.py); stock-level data stays on Fulton
+!results_snapshot/
+!results_snapshot/**
