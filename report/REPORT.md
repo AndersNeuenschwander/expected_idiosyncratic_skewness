@@ -15,9 +15,10 @@ Following to Boyer et al., we investigated expected idiosyncratic skewness as a 
 
 | Metric | Value | Notes |
 |------|------|------|
-| Primary Metric |  |  |
-| Secondary Metric |  |  |
-| Other |  |  |
+| Primary: fund information ratio (long-only, monthly, 5% TE target) | **0.34** (t = 1.67) | Model 4, Sep 1995 – Dec 2019, gross: +1.94%/yr active return, 5.74% TE. Model 6 and the Barra-residual signals are negative over 2000/2010 – 2019. |
+| Secondary: mean monthly rank IC | **0.078** (NW t = 10.9) | Model 4, 1995 – 2019; positive in 77% of months. Model 6: 0.047 (t = 4.9). Boyer's own forecast: 0.068 (t = 10.2). |
+| Value-weighted Q1 − Q5 return / FF3 alpha | **0.80% / 1.18% per month** (t = 1.71 / 4.07) | Model 4, 1995 – 2019. Paper (1988 – 2005): 0.67% (t = 2.91) / about 1.00%. Model 6, 2000 – 2019: 0.59% / 0.96%. |
+| Correlation with Boyer's forecast | **0.71** | Model 6, 2000 – 2005 (target about 0.9; model 4 is about 0.9 month by month). |
 
 ## 2. Data Requirements
 
